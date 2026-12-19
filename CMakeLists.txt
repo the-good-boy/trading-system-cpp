@@ -16,4 +16,4 @@ include_directories(${PROJECT_SOURCE_DIR})
 include_directories(${PROJECT_SOURCE_DIR}/exchange)
 
 add_executable(exchange_main exchange/exchange_main.cpp)
-target_link_libraries(exchange_main PUBLIC ${LIBS})
+target_link_libraries(exchange_main PUBLIC ${LIBS} libcommon)
