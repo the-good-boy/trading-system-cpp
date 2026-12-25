@@ -4,9 +4,6 @@ This project simulates an exchange and its trading clients in C++20. The exchang
 
 The implementation includes a price-time-priority matching engine, single-producer/single-consumer queues, preallocated order storage, snapshot recovery, position and risk tracking, and a small order-book benchmark.
 
-> [!WARNING]
-> This is a learning project, not a production exchange or trading platform. Do not use it for real-money trading.
-
 ## Table of Contents
 
 - [Overview](#overview)
