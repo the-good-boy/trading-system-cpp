@@ -1,13 +1,11 @@
-# Trading System C++
+# C++ Trading System
 
-[![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://isocpp.org/)
-[![CMake](https://img.shields.io/badge/CMake-3.16%2B-064F8C.svg)](https://cmake.org/)
-[![Platform](https://img.shields.io/badge/platform-Linux-lightgrey.svg)](https://www.linux.org/)
+This project simulates an exchange and its trading clients in C++20. The exchange accepts limit orders over TCP, matches them, and publishes market data over UDP multicast. Trading clients rebuild their own order books, run simple strategies, and send orders back to the exchange.
 
-A low-latency educational trading system implemented in C++20. This project simulates an exchange and a set of algorithmic trading clients using TCP for order traffic, UDP multicast for market data, lock-free in-process queues, preallocated memory pools, snapshot recovery, and microsecond-oriented system design.
+The implementation includes a price-time-priority matching engine, single-producer/single-consumer queues, preallocated order storage, snapshot recovery, position and risk tracking, and a small order-book benchmark.
 
 > [!WARNING]
-> This repository is a learning and experimentation project. It is not a production trading system and must not be used with real money or connected to an external market.
+> This is a learning project, not a production exchange or trading platform. Do not use it for real-money trading.
 
 ## Table of Contents
 
@@ -19,7 +17,7 @@ A low-latency educational trading system implemented in C++20. This project simu
 - [Matching Engine](#matching-engine)
 - [Market Data and Recovery](#market-data-and-recovery)
 - [Trading Strategies](#trading-strategies)
-- [Low-Latency Design](#low-latency-design)
+- [Implementation Details](#implementation-details)
 - [Build Targets](#build-targets)
 - [Requirements](#requirements)
 - [Building the Project](#building-the-project)
@@ -278,7 +276,7 @@ Each exchange order book has:
 - Preallocated `MEOrder` objects.
 - Preallocated `MEOrdersAtPrice` objects.
 
-An in-process array-backed lookup is used by default. An alternative implementation backed by `std::unordered_map` is included for benchmarking.
+I use fixed-size `std::array` lookup tables in the default order book instead of `std::unordered_map`. The client/order and price-level ranges are bounded in this simulator, so array indexing avoids hashing and per-entry hash-table allocation. The trade-off is fixed capacity and memory reserved up front. The benchmark compares this implementation with an `std::unordered_map` version.
 
 ### New order
 
@@ -391,9 +389,7 @@ The `RANDOM` strategy:
 - Stops after 60 seconds of exchange silence.
 - Uses the same pre-trade risk and order-gateway infrastructure as the configured strategies.
 
-## Low-Latency Design
-
-The project demonstrates several low-latency systems techniques:
+## Implementation Details
 
 - Atomic, fixed-capacity lock-free queues
 - Cache-line-aligned queue indices
@@ -411,7 +407,7 @@ The project demonstrates several low-latency systems techniques:
 - Dedicated asynchronous logging threads
 - Snapshot separation from the live market-data hot path
 
-`LFQueue` reserves one slot so it can distinguish empty and full states. It is designed for one producer and one consumer and is not a general multi-producer/multi-consumer queue.
+`LFQueue` reserves one slot to distinguish empty and full states. It is designed for one producer and one consumer, not as a general multi-producer/multi-consumer queue.
 
 ## Build Targets
 
@@ -608,21 +604,16 @@ Run:
 ./cmake-build-release/hash_benchmark
 ```
 
-The benchmark:
+The benchmark generates a repeatable mix of new and cancel requests and reports RDTSC clock cycles per operation for the array-backed and `std::unordered_map` order books.
 
-- Generates deterministic pseudo-random orders.
-- Adds and cancels 10,000 orders.
-- Measures RDTSC cycles for array-backed and `unordered_map` implementations.
-- Prints average cycles per operation.
-
-Example:
+One run on my machine:
 
 ```text
-ARRAY HASHMAP 123 CLOCK CYCLES PER OPERATION.
-UNORDERED-MAP HASHMAP 456 CLOCK CYCLES PER OPERATION.
+ARRAY HASHMAP 27866 CLOCK CYCLES PER OPERATION.
+UNORDERED-MAP HASHMAP 27884 CLOCK CYCLES PER OPERATION.
 ```
 
-RDTSC results vary with CPU model, turbo behavior, virtualization, system load, and build configuration. Use the result for relative local comparison rather than as a portable latency benchmark.
+In this run, the array-backed version was 18 cycles per operation lower (about 0.06%). That is a very small difference, so this result alone does not establish a meaningful speedup. RDTSC results vary with CPU model, frequency scaling, virtualization, system load, and build configuration; repeat controlled runs before drawing conclusions.
 
 ## Logs and Diagnostics
 
@@ -706,16 +697,10 @@ taskset -c 3 ./cmake-build-release/trading_main 1 MAKER ...
 
 CPU isolation and affinity should be validated for the host environment before interpreting results.
 
-The project is designed to illustrate low-latency concepts, but real market-system performance also depends on:
+The implementation uses preallocated storage, non-blocking sockets, and dedicated processing threads. Actual performance also depends on:
 
 - CPU topology
 - NUMA allocation
-- Interrupt distribution
-- NIC configuration
-- Kernel networking settings
-- Compiler and optimization level
-- Memory layout
-- Multicast routing
 - Logging volume
 - Process scheduling
 - Hardware timestamping
@@ -727,20 +712,14 @@ Asynchronous logging is separated from hot-path component threads but can still 
 - Educational implementation rather than a production exchange
 - Linux-specific networking and thread-affinity APIs
 - RDTSC measurements are architecture-sensitive
-- Fixed packed binary structures require matching sender and receiver layouts
 - Snapshot recovery depends on multicast behavior and sequence validity
 - No persistent journal or database
 - No replay from disk
 - No authentication or authorization
-- No TLS or encrypted transport
-- No external FIX or REST protocol
 - No formal automated test suite
 - No production-grade fault recovery
 - No cross-network multicast guarantee
 - No GUI or web interface
-- No license file in the repository
-
-The project should be treated as a systems-engineering learning implementation rather than a complete market-infrastructure platform.
 
 ## Contributing
 
