@@ -8,12 +8,19 @@ set(CMAKE_VERBOSE_MAKEFILE on)
 
 add_subdirectory(common)
 add_subdirectory(exchange)
+add_subdirectory(trading)
 
 list(APPEND LIBS libexchange)
+list(APPEND LIBS libtrading)
 list(APPEND LIBS pthread)
+list(APPEND LIBS libcommon)
 
 include_directories(${PROJECT_SOURCE_DIR})
 include_directories(${PROJECT_SOURCE_DIR}/exchange)
+include_directories(${PROJECT_SOURCE_DIR}/trading)
 
 add_executable(exchange_main exchange/exchange_main.cpp)
 target_link_libraries(exchange_main PUBLIC ${LIBS} libcommon)
+
+add_executable(trading_main trading/trading_main.cpp)
+target_link_libraries(trading_main PUBLIC ${LIBS})
