@@ -26,7 +26,6 @@ The implementation includes a price-time-priority matching engine, single-produc
 - [Project Structure](#project-structure)
 - [Performance Considerations](#performance-considerations)
 - [Limitations](#limitations)
-- [Contributing](#contributing)
 
 ## Overview
 
@@ -740,22 +739,3 @@ Asynchronous logging is separated from hot-path component threads but can still 
 - No production-grade fault recovery
 - No cross-network multicast guarantee
 - No GUI or web interface
-
-## Contributing
-
-Contributions are welcome. Useful areas include:
-
-- Unit and integration tests
-- CI builds for GCC and Clang
-- Docker or dev-container support
-- Portable Linux networking configuration
-- Improved multicast recovery
-- Persistent journal and replay
-- Additional order types
-- Additional matching and trading algorithms
-- Benchmark automation
-- Configuration-file support
-- Thread-profiler integration
-- Documentation improvements
-
-When changing hot-path code, avoid allocation-heavy operations and run the benchmark and demo afterward.
