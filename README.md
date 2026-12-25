@@ -68,42 +68,56 @@ Multiple trading processes can run concurrently. Each process receives a client 
 ```mermaid
 flowchart LR
     subgraph client["Trading client process"]
+        direction TB
         consumer["Market-data consumer"]
+        client_md_q["MEMarketUpdateLFQueue"]
         engine["Trade engine<br/>local book, features, positions"]
         strategy["Strategy"]
         manager["Order manager<br/>risk checks"]
+        client_req_q["ClientRequestLFQueue"]
         gateway["Order gateway"]
+        client_resp_q["ClientResponseLFQueue"]
 
-        consumer -->|market updates| engine
+        consumer -->|enqueue| client_md_q -->|dequeue| engine
         engine -->|book, trade, and order events| strategy
         strategy -->|order intent| manager
         manager -->|new or cancel request| engine
-        engine -->|request queue| gateway
-        gateway -->|response queue| engine
+        engine -->|enqueue| client_req_q -->|dequeue| gateway
+        gateway -->|enqueue| client_resp_q -->|dequeue| engine
     end
 
     subgraph exchange["Exchange process"]
+        direction TB
         server["Order server"]
         sequencer["FIFO sequencer"]
+        exchange_req_q["ClientRequestLFQueue"]
         matcher["Matching engine"]
         books["Ticker order books"]
+        exchange_resp_q["ClientResponseLFQueue"]
+        exchange_md_q["MEMarketUpdateLFQueue"]
         publisher["Market-data publisher"]
+        snapshot_q["MDPMarketUpdateLFQueue"]
         snapshots["Snapshot synthesizer"]
 
-        server -->|validated requests| sequencer
-        sequencer -->|ordered request queue| matcher
+        server -->|validate and timestamp| sequencer
+        sequencer -->|enqueue ordered requests| exchange_req_q -->|dequeue| matcher
         matcher --> books
-        matcher -->|response queue| server
-        matcher -->|market-update queue| publisher
-        publisher -->|updates for snapshot state| snapshots
+        matcher -->|enqueue responses| exchange_resp_q -->|dequeue| server
+        matcher -->|enqueue updates| exchange_md_q -->|dequeue| publisher
+        publisher -->|enqueue snapshot updates| snapshot_q -->|dequeue| snapshots
     end
 
     gateway <-->|TCP orders and responses| server
-    publisher -->|incremental UDP multicast| consumer
-    snapshots -->|snapshot UDP multicast<br/>during recovery| consumer
+    publisher -.->|incremental UDP multicast| consumer
+    snapshots -.->|snapshot UDP multicast<br/>during recovery| consumer
+
+    classDef component fill:#f5f7fa,stroke:#526277,color:#172b4d,stroke-width:1px
+    classDef queue fill:#e8f0fe,stroke:#356ac3,color:#17365d,stroke-width:1.5px
+    class consumer,engine,strategy,manager,gateway,server,sequencer,matcher,books,publisher,snapshots component
+    class client_md_q,client_req_q,client_resp_q,exchange_req_q,exchange_resp_q,exchange_md_q,snapshot_q queue
 ```
 
-Orders travel from the client strategy to the exchange over TCP; responses return over the same connection. Market data travels separately over UDP multicast. The snapshot stream helps a client rebuild its local book after detecting a gap in the incremental stream.
+Blue nodes are in-process single-producer/single-consumer queues; the same queue type may appear in both processes as separate instances. Solid network links carry TCP orders and responses, while dashed links carry UDP multicast market data. The snapshot stream helps a client rebuild its local book after detecting a gap in the incremental stream.
 
 ### Exchange-side responsibilities
 
@@ -145,14 +159,14 @@ sequenceDiagram
 
     Strategy->>OrderManager: Order intent
     OrderManager->>TradeEngine: Risk-approved new/cancel request
-    TradeEngine->>OrderGateway: Request queue
+    TradeEngine->>OrderGateway: ClientRequestLFQueue
     OrderGateway->>OrderServer: TCP request + client sequence
     OrderServer->>FIFOSequencer: Validate and timestamp request
-    FIFOSequencer->>MatchingEngine: Ordered request queue
+    FIFOSequencer->>MatchingEngine: ClientRequestLFQueue
     MatchingEngine->>MatchingEngine: Match or cancel order
-    MatchingEngine-->>OrderServer: Response queue
+    MatchingEngine-->>OrderServer: ClientResponseLFQueue
     OrderServer-->>OrderGateway: TCP response
-    OrderGateway-->>TradeEngine: Response queue
+    OrderGateway-->>TradeEngine: ClientResponseLFQueue
     TradeEngine-->>Strategy: Order update callback
 ```
 
@@ -175,15 +189,15 @@ sequenceDiagram
     participant Consumer as Market-data consumer
     participant TradeEngine
 
-    MatchingEngine->>Publisher: Market-update queue
+    MatchingEngine->>Publisher: MEMarketUpdateLFQueue
     Publisher-->>Consumer: Incremental update over UDP multicast
-    Publisher->>Synthesizer: Update queue
+    Publisher->>Synthesizer: MDPMarketUpdateLFQueue
     Synthesizer-->>Consumer: Periodic snapshot over UDP multicast
     Consumer->>Consumer: Check sequence numbers
     opt Gap detected
         Consumer->>Consumer: Buffer updates and synchronize from snapshot
     end
-    Consumer->>TradeEngine: Ordered market updates
+    Consumer->>TradeEngine: MEMarketUpdateLFQueue
     TradeEngine->>TradeEngine: Update local order book and features
 ```
 
