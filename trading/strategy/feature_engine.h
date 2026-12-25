@@ -2,6 +2,7 @@
 
 #include "common/macros.h"
 #include "common/logging.h"
+#include "common/types.h"
 
 using namespace Common;
 
