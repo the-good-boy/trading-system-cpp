@@ -27,7 +27,6 @@ The implementation includes a price-time-priority matching engine, single-produc
 - [Performance Considerations](#performance-considerations)
 - [Limitations](#limitations)
 - [Contributing](#contributing)
-- [License](#license)
 
 ## Overview
 
@@ -69,49 +68,43 @@ Multiple trading processes can run concurrently. Each process receives a client 
 
 ```mermaid
 flowchart LR
-    subgraph Exchange
-        OS[Order Server]
-        FQ[FIFO Sequencer]
-        ME[Matching Engine]
-        OB[Exchange Order Books]
-        MDP[Market Data Publisher]
-        SS[Snapshot Synthesizer]
+    subgraph client["Trading client process"]
+        consumer["Market-data consumer"]
+        engine["Trade engine<br/>local book, features, positions"]
+        strategy["Strategy"]
+        manager["Order manager<br/>risk checks"]
+        gateway["Order gateway"]
 
-        OS -->|Receive timestamp| FQ
-        FQ -->|Ordered requests| ME
-        ME --> OB
-        ME -->|Client responses| OS
-        ME -->|Market updates| MDP
-        MDP -->|Incremental stream| SS
+        consumer -->|market updates| engine
+        engine -->|book, trade, and order events| strategy
+        strategy -->|order intent| manager
+        manager -->|new or cancel request| engine
+        engine -->|request queue| gateway
+        gateway -->|response queue| engine
     end
 
-    subgraph Trading Client
-        OG[Order Gateway]
-        MDC[Market Data Consumer]
-        TE[Trade Engine]
-        MOB[Client Order Books]
-        FE[Feature Engine]
-        OM[Order Manager]
-        RM[Risk Manager]
-        PK[Position Keeper]
-        Strategy[Market Maker / Liquidity Taker]
+    subgraph exchange["Exchange process"]
+        server["Order server"]
+        sequencer["FIFO sequencer"]
+        matcher["Matching engine"]
+        books["Ticker order books"]
+        publisher["Market-data publisher"]
+        snapshots["Snapshot synthesizer"]
 
-        OG --> TE
-        MDC --> TE
-        TE --> MOB
-        MOB --> FE
-        FE --> Strategy
-        Strategy --> OM
-        OM --> RM
-        RM --> TE
-        PK --> RM
-        TE --> OG
+        server -->|validated requests| sequencer
+        sequencer -->|ordered request queue| matcher
+        matcher --> books
+        matcher -->|response queue| server
+        matcher -->|market-update queue| publisher
+        publisher -->|updates for snapshot state| snapshots
     end
 
-    OS <-->|TCP orders and responses| OG
-    MDP -->|UDP multicast incremental updates| MDC
-    SS -->|UDP multicast snapshots| MDC
+    gateway <-->|TCP orders and responses| server
+    publisher -->|incremental UDP multicast| consumer
+    snapshots -->|snapshot UDP multicast<br/>during recovery| consumer
 ```
+
+Orders travel from the client strategy to the exchange over TCP; responses return over the same connection. Market data travels separately over UDP multicast. The snapshot stream helps a client rebuild its local book after detecting a gap in the incremental stream.
 
 ### Exchange-side responsibilities
 
@@ -144,52 +137,58 @@ The trading process:
 ```mermaid
 sequenceDiagram
     participant Strategy
+    participant OrderManager as Order manager / risk checks
     participant TradeEngine
     participant OrderGateway
     participant OrderServer
+    participant FIFOSequencer
     participant MatchingEngine
 
-    Strategy->>TradeEngine: Strategy decision
-    TradeEngine->>OrderGateway: LFQueue new/cancel request
-    OrderGateway->>OrderServer: TCP + sequence number
-    OrderServer->>MatchingEngine: Time-sequenced LFQueue request
-    MatchingEngine->>MatchingEngine: Match or cancel
-    MatchingEngine-->>OrderServer: Client response
+    Strategy->>OrderManager: Order intent
+    OrderManager->>TradeEngine: Risk-approved new/cancel request
+    TradeEngine->>OrderGateway: Request queue
+    OrderGateway->>OrderServer: TCP request + client sequence
+    OrderServer->>FIFOSequencer: Validate and timestamp request
+    FIFOSequencer->>MatchingEngine: Ordered request queue
+    MatchingEngine->>MatchingEngine: Match or cancel order
+    MatchingEngine-->>OrderServer: Response queue
     OrderServer-->>OrderGateway: TCP response
-    OrderGateway-->>TradeEngine: LFQueue response
-    TradeEngine-->>Strategy: Update order/position state
+    OrderGateway-->>TradeEngine: Response queue
+    TradeEngine-->>Strategy: Order update callback
 ```
 
-The request path is:
+The order path is:
 
-1. A strategy uses the `OrderManager`.
-2. `OrderManager` creates a `MEClientRequest`.
-3. `TradeEngine` publishes it to `ClientRequestLFQueue`.
-4. `OrderGateway` reads it and prepends an outgoing sequence number.
-5. `OrderServer` validates the request and receive sequence.
-6. `FIFOSequencer` collects requests across TCP connections.
-7. Pending requests are sorted by software receive timestamp.
-8. The `MatchingEngine` processes one request at a time.
-9. Responses return over TCP to the originating client.
-10. The gateway publishes responses back to `TradeEngine`.
+1. A strategy submits an order intent to the order manager.
+2. The order manager checks risk limits and sends an allowed request to the trade engine.
+3. The order gateway sends the request with a client sequence number over TCP.
+4. The exchange validates each client's sequence and orders pending requests by receive timestamp.
+5. The matching engine processes requests and sends responses back through the order server.
+6. The gateway puts each response on a queue for the trade engine to process.
 
 ### Market-data flow
 
 ```mermaid
 sequenceDiagram
     participant MatchingEngine
-    participant Publisher
-    participant Incremental
-    participant Consumer
+    participant Publisher as Market-data publisher
+    participant Synthesizer as Snapshot synthesizer
+    participant Consumer as Market-data consumer
     participant TradeEngine
 
-    MatchingEngine->>Publisher: Market update LFQueue
-    Publisher->>Incremental: Sequence + binary update
-    Incremental-->>Consumer: UDP multicast
-    Consumer->>Consumer: Validate sequence
-    Consumer->>TradeEngine: Valid market update
-    TradeEngine->>TradeEngine: Update local order book
+    MatchingEngine->>Publisher: Market-update queue
+    Publisher-->>Consumer: Incremental update over UDP multicast
+    Publisher->>Synthesizer: Update queue
+    Synthesizer-->>Consumer: Periodic snapshot over UDP multicast
+    Consumer->>Consumer: Check sequence numbers
+    opt Gap detected
+        Consumer->>Consumer: Buffer updates and synchronize from snapshot
+    end
+    Consumer->>TradeEngine: Ordered market updates
+    TradeEngine->>TradeEngine: Update local order book and features
 ```
+
+Incremental updates are the normal feed. The consumer checks their sequence numbers; when it detects a gap, it uses a snapshot and buffered incrementals to resynchronize before applying recovered updates to the trade engine.
 
 The exchange publishes:
 
@@ -272,6 +271,30 @@ Each exchange order book has:
 - A client-ID/order-ID lookup table.
 - Preallocated `MEOrder` objects.
 - Preallocated `MEOrdersAtPrice` objects.
+
+The diagram below is an original view of how those structures relate in this implementation:
+
+```mermaid
+flowchart TB
+    incoming["Incoming limit order"] --> match["Match against the best order<br/>on the opposite side"]
+    match -->|Unfilled quantity remains| order_pool["Preallocated MEOrder pool"]
+    order_pool --> order["Resting MEOrder"]
+
+    order_lookup["Client/order lookup array<br/>client ID + order ID"] -->|locates| order
+    level["MEOrdersAtPrice<br/>price + first_me_order"] -->|first order| order
+    price_lookup["Price lookup array<br/>price % 256"] -->|locates| level
+
+    level -->|BUY| bid_levels["Bid price levels<br/>linked, best price first"]
+    level -->|SELL| ask_levels["Ask price levels<br/>linked, best price first"]
+    best_bid["Best bid pointer"] --> bid_levels
+    best_ask["Best ask pointer"] --> ask_levels
+
+    order -->|next / previous links| next_order["Next MEOrder"]
+    next_order -->|circular links| order
+    level_pool["Preallocated MEOrdersAtPrice pool"] --> level
+```
+
+Each side keeps its price levels linked from best to worst. Orders at the same price are linked in arrival order, so matching starts with the oldest order at the best eligible price. The two fixed-size arrays provide direct lookup paths to resting orders and price levels; the pools provide storage for the linked nodes.
 
 I use fixed-size `std::array` lookup tables in the default order book instead of `std::unordered_map`. The client/order and price-level ranges are bounded in this simulator, so array indexing avoids hashing and per-entry hash-table allocation. The trade-off is fixed capacity and memory reserved up front. The benchmark compares this implementation with an `std::unordered_map` version.
 
@@ -736,7 +759,3 @@ Contributions are welcome. Useful areas include:
 - Documentation improvements
 
 When changing hot-path code, avoid allocation-heavy operations and run the benchmark and demo afterward.
-
-## License
-
-No license is currently declared in this repository. Add a `LICENSE` file before applying a license or distributing the project publicly.
